@@ -29,7 +29,12 @@ public class EmailService {
                 log.error("JavaMailSender is not configured; cannot send verification email to {}", toEmail);
                 return false;
             }
+            if (fromEmail == null || fromEmail.isBlank()) {
+                log.error("MAIL_USERNAME is empty; configure the Gmail sender address before sending verification emails.");
+                return false;
+            }
             SimpleMailMessage message = new SimpleMailMessage();
+            message.setFrom(fromEmail.trim());
             message.setTo(toEmail);
             message.setSubject("Xác thực tài khoản YÊN Homestay");
             message.setText("Chào bạn,\n\nVui lòng nhấn vào đường dẫn sau để kích hoạt tài khoản của bạn:\n"
