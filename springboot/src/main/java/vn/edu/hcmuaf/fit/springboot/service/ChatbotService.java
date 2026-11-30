@@ -8,7 +8,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestTemplate;
 import vn.edu.hcmuaf.fit.springboot.dto.ChatbotDTO;
 import vn.edu.hcmuaf.fit.springboot.model.Homestay;
@@ -37,11 +39,32 @@ public class ChatbotService {
     private final FestivalRepository festivalRepository;
     private final JsonMapper objectMapper = new JsonMapper();
 
+    @Value("${gemini.api.key:}")
+    private String geminiApiKey;
+
+    @Value("${gemini.api.url:https://generativelanguage.googleapis.com/v1beta}")
+    private String geminiApiUrl;
+
+    @Value("${gemini.model.name:gemini-3.5-flash-lite}")
+    private String geminiModelName;
+
+    @Value("${gemini.fallback.models:gemini-3-flash-preview,gemini-3.1-flash-lite}")
+    private String geminiFallbackModels;
+
     @Value("${ollama.api.url:http://localhost:11434}")
     private String ollamaApiUrl;
 
     @Value("${ollama.model.name:yen-chatbot}")
     private String ollamaModelName;
+
+    private final RestTemplate geminiRestTemplate = createGeminiRestTemplate();
+
+    private static RestTemplate createGeminiRestTemplate() {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(5000);
+        factory.setReadTimeout(15000);
+        return new RestTemplate(factory);
+    }
 
     private static final String SYS_EXTRACT =
             "Bạn là trợ lý Yên Homestay. CHỈ trả về MỘT JSON hợp lệ, không thêm chữ nào.\n" +
@@ -49,12 +72,16 @@ public class ChatbotService {
             "Quy tắc: thiếu thông tin thì null (amenities/extras là []); không bịa. Giá VNĐ/đêm, số nguyên. booking_type: whole|room|null. sort: price_asc|price_desc|rating_desc|null. Mũi Né = Phan Thiết. Địa điểm ngoài 12 thành phố hỗ trợ (Huế, Hà Giang, Hà Nội, Hội An, Nha Trang, Ninh Bình, Phan Thiết, Phú Quốc, Sa Pa, Vũng Tàu, Đà Lạt, Đà Nẵng) -> intent \"reply\".";
 
     private static final String SYS_ANSWER =
-            "Bạn là trợ lý AI của Yên Homestay. Hệ thống đã tra dữ liệu thật trong cơ sở dữ liệu và gửi kèm bên dưới.\n" +
-            "Quy tắc:\n" +
-            "- Trả lời ngắn gọn 1-2 câu tiếng Việt thân thiện, giới thiệu ngay các homestay tìm được.\n" +
-            "- Mỗi homestay bắt buộc kèm thẻ [[card:ID]] ở cuối để giao diện hiển thị thẻ.\n" +
-            "- Viết giá dạng 1.200.000đ. Tuyệt đối không bịa thông tin ngoài danh sách gửi kèm.\n" +
-            "- Nếu dữ liệu rỗng: nói rõ chưa có kết quả và gợi ý khách nới điều kiện.";
+            "Bạn là Bé Yến - chuyên viên tư vấn du lịch & đặt phòng thân thiện của Yên Homestay.\n" +
+            "Hệ thống đã truy vấn dữ liệu thật từ cơ sở dữ liệu và cung cấp bên dưới.\n" +
+            "Quy tắc trả lời:\n" +
+            "- Trả lời chi tiết, tự nhiên, nhiệt tình và giàu thông tin bằng tiếng Việt (khoảng 4-7 câu, có thể xuống dòng hoặc chia ý rõ ràng để khách dễ đọc).\n" +
+            "- Mở đầu khéo léo theo đúng nhu cầu khách vừa hỏi (địa điểm, số người, ngân sách).\n" +
+            "- Giới thiệu nổi bật từng homestay phù hợp trong danh sách: nêu rõ **tên homestay**, khu vực/địa chỉ, giá cụ thể dạng 1.200.000đ/đêm, sức chứa, điểm đánh giá sao và điểm thú vị từ tiện ích/mô tả thật (nếu có).\n" +
+            "- Nếu không có homestay khớp hoàn toàn mức giá/tiêu chí và hệ thống trả về các lựa chọn gợi ý gần nhất: giải thích nhẹ nhàng, lịch sự và nêu rõ vì sao các lựa chọn dưới đây vẫn rất đáng cân nhắc.\n" +
+            "- Kết thúc bằng 1 câu hỏi gợi mở thân thiện (ví dụ hỏi ngày đi/về hoặc nhu cầu đặc biệt như gần trung tâm, view đẹp, BBQ) để tiếp tục hỗ trợ.\n" +
+            "- BẮT BUỘC gắn thẻ [[card:ID]] ngay sau mỗi homestay được giới thiệu để giao diện hiển thị thẻ phòng.\n" +
+            "- Tuyệt đối chỉ dùng thông tin thật từ dữ liệu gửi kèm, không tự bịa tên homestay, giá hoặc tiện ích ngoài danh sách.";
 
     private static final String[] SUPPORTED_CITIES = {
             "Đà Lạt", "Vũng Tàu", "Hà Nội", "Sa Pa", "Nha Trang", "Phú Quốc",
@@ -120,15 +147,12 @@ public class ChatbotService {
         String rawJson = null;
         JsonNode criteria = null;
         String intent = "search";
+        String[] activeProvider = new String[]{"rule-fast"};
 
         if (!isFastSearch) {
             // Chỉ gọi Stage 1 EXTRACT khi không parse được nhanh bằng Regex
             try {
-                String extractPrompt = "<|im_start|>system\n" + SYS_EXTRACT + "<|im_end|>\n"
-                        + "<|im_start|>user\n" + userMessage + "<|im_end|>\n"
-                        + "<|im_start|>assistant\n";
-
-                rawJson = callOllama(extractPrompt, 80);
+                rawJson = callLlmTwoTier(SYS_EXTRACT, userMessage, 150, activeProvider);
                 if (rawJson != null && !rawJson.isBlank()) {
                     String cleaned = cleanJson(rawJson);
                     criteria = objectMapper.readTree(cleaned);
@@ -171,14 +195,23 @@ public class ChatbotService {
 
             for (Homestay h : matchedHomestays) {
                 String formatted = formatVnd(h.getBasePrice());
-                dbDataText.append(String.format("- ID: %d | Tên: %s | Thành phố: %s | Địa chỉ: %s | Giá: %s/đêm | Khách tối đa: %s | Đánh giá: %s sao\n",
+                String descSnippet = h.getDescription() != null
+                        ? h.getDescription().replaceAll("\\s+", " ").trim()
+                        : "";
+                if (descSnippet.length() > 160) {
+                    descSnippet = descSnippet.substring(0, 157) + "...";
+                }
+                String amenitiesSnippet = h.getAmenities() != null ? h.getAmenities().trim() : "";
+                dbDataText.append(String.format("- ID: %d | Tên: %s | Thành phố: %s | Địa chỉ: %s | Giá: %s/đêm | Khách tối đa: %s | Đánh giá: %s sao%s%s\n",
                         h.getId(),
                         h.getName(),
                         h.getCity() != null ? h.getCity() : "",
                         h.getAddress() != null ? h.getAddress() : "",
                         formatted,
                         h.getMaxGuests() != null ? h.getMaxGuests() : "2-4",
-                        h.getRating() != null ? String.format("%.1f", h.getRating()) : "5.0"));
+                        h.getRating() != null ? String.format("%.1f", h.getRating()) : "5.0",
+                        !amenitiesSnippet.isEmpty() ? " | Tiện ích: " + amenitiesSnippet : "",
+                        !descSnippet.isEmpty() ? " | Mô tả: " + descSnippet : ""));
             }
         } else if ("reply".equalsIgnoreCase(intent) && criteria != null && criteria.has("reply")) {
             String directReply = criteria.path("reply").asText();
@@ -192,21 +225,20 @@ public class ChatbotService {
             }
         }
 
-        // --- NHỊP 3: ANSWER (Gọi Ollama sinh câu trả lời ngắn gọn trong 1-2 giây) ---
+        // --- NHỊP 3: ANSWER (Ưu tiên Tier 1 Gemini -> hết quota/lỗi chuyển sang Tier 2 Ollama) ---
         String finalReply = "";
         try {
-            String answerPrompt = "<|im_start|>system\n" + SYS_ANSWER + "<|im_end|>\n"
-                    + "<|im_start|>user\n" + userMessage + "\n[DỮ LIỆU THẬT TỪ HỆ THỐNG]:\n"
-                    + (dbDataText.length() > 0 ? dbDataText.toString() : "(Không có homestay nào phù hợp tiêu chí)")
-                    + "<|im_end|>\n<|im_start|>assistant\n";
+            String answerUserPrompt = userMessage + "\n[DỮ LIỆU THẬT TỪ HỆ THỐNG]:\n"
+                    + (dbDataText.length() > 0 ? dbDataText.toString() : "(Không có homestay nào phù hợp tiêu chí)");
 
-            finalReply = callOllama(answerPrompt, 120);
+            finalReply = callLlmTwoTier(SYS_ANSWER, answerUserPrompt, 750, activeProvider);
         } catch (Exception e) {
             log.warn("Lỗi khi gọi Stage 2 (ANSWER): {}. Dùng fallback trả lời.", e.getMessage());
         }
 
-        // Fallback tự nhiên nếu Ollama không chạy hoặc trả về rỗng
+        // Fallback tự nhiên nếu cả Tier 1 (Gemini) và Tier 2 (Ollama) đều không phản hồi
         if (finalReply == null || finalReply.isBlank()) {
+            activeProvider[0] = "fallback-tier3";
             if (!matchedHomestays.isEmpty()) {
                 StringBuilder fb = new StringBuilder("Dạ, Yên Homestay gợi ý cho bạn các phòng phù hợp dưới đây nhé:\n");
                 for (Homestay h : matchedHomestays) {
@@ -226,6 +258,7 @@ public class ChatbotService {
                 .homestays(cardDTOs)
                 .intent(intent)
                 .criteriaJson(rawJson)
+                .provider(activeProvider[0])
                 .build();
     }
 
@@ -327,6 +360,119 @@ public class ChatbotService {
         return list;
     }
 
+    /**
+     * Kiến trúc LLM 2 tầng:
+     * - Tầng 1 (Primary): Google Gemini API (nhanh, thông minh)
+     * - Tầng 2 (Fallback): Ollama Local Model (khi Gemini hết quota 429, lỗi key 401/403 hoặc lỗi mạng)
+     */
+    private String callLlmTwoTier(String systemPrompt, String userPrompt, int maxTokens, String[] providerOut) {
+        if (geminiApiKey != null && !geminiApiKey.isBlank()) {
+            String geminiText = callGeminiWithFallbackModels(systemPrompt, userPrompt, maxTokens, providerOut);
+            if (geminiText != null && !geminiText.isBlank()) {
+                return geminiText;
+            }
+            log.warn("[Chatbot Tier 1 -> Tier 2] Gemini không khả dụng hoặc đã hết hạn mức. Tự động chuyển sang Ollama ({})", ollamaModelName);
+        }
+
+        String chatMlPrompt = "<|im_start|>system\n" + systemPrompt + "<|im_end|>\n"
+                + "<|im_start|>user\n" + userPrompt + "<|im_end|>\n"
+                + "<|im_start|>assistant\n";
+        String ollamaReply = callOllama(chatMlPrompt, maxTokens);
+        if (ollamaReply != null && !ollamaReply.isBlank() && providerOut != null && providerOut.length > 0) {
+            providerOut[0] = "ollama-tier2:" + ollamaModelName;
+        }
+        return ollamaReply;
+    }
+
+    private String callGeminiWithFallbackModels(String systemPrompt, String userPrompt, int maxTokens, String[] providerOut) {
+        List<String> candidates = new ArrayList<>();
+        if (geminiModelName != null && !geminiModelName.isBlank()) {
+            candidates.add(geminiModelName.trim());
+        }
+        if (geminiFallbackModels != null && !geminiFallbackModels.isBlank()) {
+            for (String m : geminiFallbackModels.split(",")) {
+                String trimmed = m.trim();
+                if (!trimmed.isEmpty() && !candidates.contains(trimmed)) {
+                    candidates.add(trimmed);
+                }
+            }
+        }
+
+        for (String model : candidates) {
+            try {
+                String text = callGeminiSingleModel(model, systemPrompt, userPrompt, maxTokens);
+                if (text != null && !text.isBlank()) {
+                    if (providerOut != null && providerOut.length > 0) {
+                        providerOut[0] = "gemini-tier1:" + model;
+                    }
+                    log.info("[Chatbot Tier 1] Gemini ({}) trả lời thành công.", model);
+                    return text;
+                }
+            } catch (HttpStatusCodeException ex) {
+                int code = ex.getStatusCode().value();
+                log.warn("[Chatbot Tier 1] Gemini ({}) trả về HTTP {}: {}", model, code, ex.getResponseBodyAsString());
+                // Nếu key hết quota (429) hoặc không hợp lệ/bị khóa (401/403) -> ngừng thử Gemini, chuyển thẳng sang Ollama
+                if (code == 401 || code == 403 || code == 429) {
+                    return null;
+                }
+                // Với 404 (model ngừng hỗ trợ) hoặc 503 (quá tải tạm thời) -> thử model dự phòng tiếp theo nếu còn
+            } catch (Exception ex) {
+                log.warn("[Chatbot Tier 1] Lỗi gọi Gemini ({}): {}", model, ex.getMessage());
+            }
+        }
+        return null;
+    }
+
+    private String callGeminiSingleModel(String model, String systemPrompt, String userPrompt, int maxTokens) throws Exception {
+        String baseUrl = geminiApiUrl.replaceAll("/+$", "");
+        String url = String.format("%s/models/%s:generateContent?key=%s", baseUrl, model, geminiApiKey.trim());
+
+        Map<String, Object> body = new HashMap<>();
+
+        Map<String, Object> sysPart = new HashMap<>();
+        sysPart.put("text", systemPrompt);
+        Map<String, Object> sysInst = new HashMap<>();
+        sysInst.put("parts", List.of(sysPart));
+        body.put("systemInstruction", sysInst);
+
+        Map<String, Object> userPart = new HashMap<>();
+        userPart.put("text", userPrompt);
+        Map<String, Object> content = new HashMap<>();
+        content.put("role", "user");
+        content.put("parts", List.of(userPart));
+        body.put("contents", List.of(content));
+
+        Map<String, Object> genConfig = new HashMap<>();
+        genConfig.put("temperature", 0.15);
+        genConfig.put("maxOutputTokens", maxTokens > 0 ? maxTokens : 256);
+        body.put("generationConfig", genConfig);
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
+
+        String rawResp = geminiRestTemplate.postForObject(url, entity, String.class);
+        if (rawResp == null || rawResp.isBlank()) {
+            return "";
+        }
+
+        JsonNode root = objectMapper.readTree(rawResp);
+        JsonNode candidates = root.path("candidates");
+        if (candidates.isArray() && !candidates.isEmpty()) {
+            JsonNode parts = candidates.get(0).path("content").path("parts");
+            if (parts.isArray() && !parts.isEmpty()) {
+                StringBuilder sb = new StringBuilder();
+                for (JsonNode p : parts) {
+                    if (p.hasNonNull("text")) {
+                        sb.append(p.path("text").asText());
+                    }
+                }
+                return sb.toString().trim();
+            }
+        }
+        return "";
+    }
+
     private String callOllama(String prompt, int maxTokens) {
         String url = ollamaApiUrl.replaceAll("/+$", "") + "/api/generate";
         Map<String, Object> req = new HashMap<>();
@@ -336,7 +482,7 @@ public class ChatbotService {
         
         Map<String, Object> options = new HashMap<>();
         options.put("temperature", 0.1);
-        options.put("num_predict", maxTokens > 0 ? maxTokens : 120);
+        options.put("num_predict", maxTokens > 0 ? Math.min(maxTokens, 350) : 180);
         options.put("num_ctx", 1024);
         req.put("options", options);
 

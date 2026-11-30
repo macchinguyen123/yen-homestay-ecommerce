@@ -8,9 +8,7 @@ export default function ManageBooking() {
   const [bookings, setBookings] = useState([]);
   const [availableRooms, setAvailableRooms] = useState([]);
   const [ownerHomestays, setOwnerHomestays] = useState([]);
-  const [selectedHomestayId, setSelectedHomestayId] = useState(() => {
-    return localStorage.getItem('ownerActiveHomestayId') || '';
-  });
+  const [selectedHomestayId, setSelectedHomestayId] = useState('');
   const [loading, setLoading] = useState(true);
 
   // ─── Filter & Search States ───────────────────────────────────
@@ -106,35 +104,89 @@ export default function ManageBooking() {
     loadAllData(selectedHomestayId);
   }, [selectedHomestayId]);
 
-  const loadAllData = async (targetHomestayId = selectedHomestayId) => {
-    setLoading(true);
-    try {
-      const activeId = targetHomestayId ? Number(targetHomestayId) : null;
+  useEffect(() => {
+    const handleSidebarSwitch = () => {
+      const nextId = localStorage.getItem('ownerActiveHomestayId') || '';
+      setSelectedHomestayId(nextId);
+    };
+    window.addEventListener('ownerActiveHomestayChanged', handleSidebarSwitch);
+    return () => window.removeEventListener('ownerActiveHomestayChanged', handleSidebarSwitch);
+  }, []);
 
-      // 1. Fetch Danh sách Homestay của chủ nhà
-      try {
-        const hsRes = await fetch('http://localhost:8081/api/public/homestays');
-        if (hsRes.ok) {
-          const hsList = await hsRes.json();
-          if (Array.isArray(hsList) && hsList.length > 0) {
-            setOwnerHomestays(hsList);
-            if (targetHomestayId === undefined) {
-              const saved = localStorage.getItem('ownerActiveHomestayId');
-              if (saved !== null && saved !== undefined && saved !== '') {
-                setSelectedHomestayId(saved);
+  const loadAllData = async (targetHomestayId = selectedHomestayId) => {
+    // Hiển thị nhanh dữ liệu cache (nếu có) trong lúc đồng bộ mới nhất từ CSDL
+    const activeId = targetHomestayId ? Number(targetHomestayId) : null;
+    try {
+      const cachedRaw = localStorage.getItem(`cached_owner_bookings_${activeId || 'all'}`);
+      if (cachedRaw && bookings.length === 0) {
+        const parsed = JSON.parse(cachedRaw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setBookings(parsed);
+          setLoading(false);
+        }
+      } else if (bookings.length === 0) {
+        setLoading(true);
+      }
+    } catch {
+      if (bookings.length === 0) setLoading(true);
+    }
+
+    try {
+      const storedUser = JSON.parse(localStorage.getItem('user') || 'null');
+      const token = storedUser?.token || localStorage.getItem('token');
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+
+      // Chạy SONG SONG lấy danh sách homestay của chủ nhà và danh sách bookings
+      const fetchHomestaysPromise = (async () => {
+        try {
+          if (token) {
+            const ownerHsRes = await fetch('http://localhost:8081/api/owner/homestays', { headers });
+            if (ownerHsRes.ok) {
+              const ownerData = await ownerHsRes.json();
+              if (Array.isArray(ownerData) && ownerData.length > 0) {
+                return { list: ownerData, isOwnerScoped: true };
               }
             }
           }
+          // Fallback đọc từ localStorage của OwnerLayout nếu API owner chậm/lỗi
+          const cachedOwnerHs = JSON.parse(localStorage.getItem('owner_homestays') || '[]');
+          if (Array.isArray(cachedOwnerHs) && cachedOwnerHs.length > 0) {
+            return { list: cachedOwnerHs, isOwnerScoped: true };
+          }
+          const pubRes = await fetch('http://localhost:8081/api/public/homestays');
+          if (pubRes.ok) {
+            const pubData = await pubRes.json();
+            if (Array.isArray(pubData) && pubData.length > 0) {
+              return { list: pubData, isOwnerScoped: false };
+            }
+          }
+        } catch (err) {
+          console.warn('Lỗi fetch homestays:', err);
         }
-      } catch (err) {
-        console.warn('Lỗi fetch homestays:', err);
+        return { list: [], isOwnerScoped: false };
+      })();
+
+      const [hsResult, data] = await Promise.all([
+        fetchHomestaysPromise,
+        ownerBookingService.getBookings(activeId)
+      ]);
+
+      const scopedOwnerIds = new Set();
+      if (hsResult.list.length > 0) {
+        setOwnerHomestays(hsResult.list);
+        if (hsResult.isOwnerScoped) {
+          hsResult.list.forEach((h) => {
+            if (h?.id) scopedOwnerIds.add(Number(h.id));
+          });
+        }
       }
 
-      // 2. Fetch Bookings thực tế từ Neon PostgreSQL
-      const data = await ownerBookingService.getBookings(activeId);
-      if (Array.isArray(data) && data.length > 0) {
-        // Luôn sắp xếp đơn mới nhất (theo ID hoặc createdAt) lên đầu tiên
-        const sortedData = [...data].sort((a, b) => {
+      if (Array.isArray(data)) {
+        const ownerFiltered = (!activeId && scopedOwnerIds.size > 0)
+          ? data.filter((b) => scopedOwnerIds.has(Number(b.homestayId)))
+          : data;
+
+        const sortedData = [...ownerFiltered].sort((a, b) => {
           const idA = Number(String(a.id || a.bookingCode || '').replace(/\D/g, '')) || 0;
           const idB = Number(String(b.id || b.bookingCode || '').replace(/\D/g, '')) || 0;
           const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
@@ -142,53 +194,76 @@ export default function ManageBooking() {
           if (timeA && timeB && timeA !== timeB) return timeB - timeA;
           return idB - idA;
         });
+
         setBookings(sortedData);
-        // Ưu tiên chọn đơn Chờ xác nhận (pending) trước để Chủ nhà duyệt ngay
-        const pendingFirst = sortedData.find((b) => normalizeStatus(b.status) === 'pending');
-        setCurrentBookingId((pendingFirst || sortedData[0]).bookingCode || (pendingFirst || sortedData[0]).id);
+        if (sortedData.length > 0) {
+          const pendingFirst = sortedData.find((b) => normalizeStatus(b.status) === 'pending');
+          setCurrentBookingId((pendingFirst || sortedData[0]).bookingCode || (pendingFirst || sortedData[0]).id);
+        } else {
+          setCurrentBookingId(null);
+        }
       }
 
-      // 3. Fetch Rooms thực tế
-      try {
-        const roomsRes = await fetch('http://localhost:8081/api/public/homestays');
-        if (roomsRes.ok) {
-          const homestays = await roomsRes.json();
-          let allRooms = [];
-          homestays.forEach((h) => {
-            if (activeId && h.id !== activeId) return;
-            if (Array.isArray(h.rooms)) {
-              h.rooms.forEach((r) => {
-                allRooms.push({
-                  id: r.id,
-                  name: r.name || r.roomName,
-                  code: `P.${r.id}`,
-                  type: r.roomType || 'Standard Room',
-                  price: r.price || r.pricePerNight || 950000,
-                  capacity: r.capacity || 2,
-                  status: (r.status || 'AVAILABLE').toLowerCase()
-                });
+      // Tắt trạng thái đang tải NGAY sau khi có danh sách booking (không bắt bảng chờ tải phòng)
+      setLoading(false);
+
+      // Nạp danh sách phòng ở chế độ nền (không chặn bảng)
+      const extractRooms = (homestays) => {
+        const allRooms = [];
+        homestays.forEach((h) => {
+          if (activeId && Number(h.id) !== activeId) return;
+          if (scopedOwnerIds.size > 0 && !scopedOwnerIds.has(Number(h.id))) return;
+          if (Array.isArray(h.rooms)) {
+            h.rooms.forEach((r) => {
+              allRooms.push({
+                id: r.id,
+                name: r.name || r.roomName,
+                code: `P.${r.id}`,
+                type: r.roomType || 'Standard Room',
+                price: r.price || r.pricePerNight || 950000,
+                capacity: r.capacity || 2,
+                status: (r.status || 'AVAILABLE').toLowerCase()
               });
-            }
-          });
-          if (allRooms.length > 0) {
-            setAvailableRooms(allRooms);
-            setNewBooking((prev) => ({
-              ...prev,
-              roomId: allRooms[0].id,
-              roomCode: allRooms[0].name,
-              roomType: allRooms[0].type,
-              pricePerNight: allRooms[0].price,
-              depositAmount: Math.round(allRooms[0].price * 0.5)
-            }));
+            });
           }
-        }
-      } catch (err) {
-        console.warn('Lỗi nạp rooms:', err);
+        });
+        return allRooms;
+      };
+
+      const roomsFromOwner = extractRooms(hsResult.list);
+      if (roomsFromOwner.length > 0) {
+        setAvailableRooms(roomsFromOwner);
+        setNewBooking((prev) => ({
+          ...prev,
+          roomId: roomsFromOwner[0].id,
+          roomCode: roomsFromOwner[0].name,
+          roomType: roomsFromOwner[0].type,
+          pricePerNight: roomsFromOwner[0].price,
+          depositAmount: Math.round(roomsFromOwner[0].price * 0.5)
+        }));
+      } else {
+        fetch('http://localhost:8081/api/public/homestays')
+          .then((r) => (r.ok ? r.json() : []))
+          .then((homestays) => {
+            if (!Array.isArray(homestays)) return;
+            const bgRooms = extractRooms(homestays);
+            if (bgRooms.length > 0) {
+              setAvailableRooms(bgRooms);
+              setNewBooking((prev) => ({
+                ...prev,
+                roomId: bgRooms[0].id,
+                roomCode: bgRooms[0].name,
+                roomType: bgRooms[0].type,
+                pricePerNight: bgRooms[0].price,
+                depositAmount: Math.round(bgRooms[0].price * 0.5)
+              }));
+            }
+          })
+          .catch((err) => console.warn('Lỗi nạp rooms nền:', err));
       }
     } catch (error) {
       console.error('Lỗi khi nạp dữ liệu đặt phòng:', error);
       showToast('Không thể kết nối đến máy chủ CSDL', 'error');
-    } finally {
       setLoading(false);
     }
   };
