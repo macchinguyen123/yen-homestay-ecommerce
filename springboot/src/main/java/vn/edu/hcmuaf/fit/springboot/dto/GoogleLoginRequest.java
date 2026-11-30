@@ -7,6 +7,9 @@ import lombok.*;
 @NoArgsConstructor
 @AllArgsConstructor
 public class GoogleLoginRequest {
-    /** Google ID Token trả về từ Google Sign-In ở frontend */
+    /** Google ID Token; kept for clients using Google Identity Services. */
     private String idToken;
+
+    /** Google OAuth access token, verified by fetching the profile from Google. */
+    private String accessToken;
 }

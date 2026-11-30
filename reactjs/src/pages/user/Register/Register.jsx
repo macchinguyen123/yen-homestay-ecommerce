@@ -229,7 +229,7 @@ export default function Register() {
             <div className="alert alert-warning d-flex align-items-center mb-4 py-2 px-3 rounded-3" style={{ fontSize: '0.9rem', backgroundColor: '#fff8e6', borderColor: '#ffe58f', color: '#874d00' }}>
               <i className="bi bi-info-circle-fill me-2 fs-5 text-warning"></i>
               <div>
-                Email <strong>{searchParams.get('email')}</strong> chưa được đăng ký. Vui lòng hoàn tất thông tin bên dưới để tạo tài khoản.
+                Email <strong>{searchParams.get('email')}</strong> chưa có tài khoản. Hoàn tất biểu mẫu và nhấn “Đăng ký” để lưu tài khoản; sau đó xác thực email trong 15 phút.
               </div>
             </div>
           )}
@@ -318,6 +318,7 @@ export default function Register() {
                       placeholder="example@email.com"
                       value={guestForm.email}
                       onChange={(e) => setGuestForm({ ...guestForm, email: e.target.value })}
+                      readOnly={searchParams.get("from") === "google"}
                       required
                     />
                   </div>
@@ -494,6 +495,7 @@ export default function Register() {
                         placeholder="email@example.com"
                         value={hostForm.email}
                         onChange={(e) => setHostForm({ ...hostForm, email: e.target.value })}
+                        readOnly={searchParams.get("from") === "google"}
                         required
                       />
                     </div>
