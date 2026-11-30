@@ -70,7 +70,11 @@ export default function ManageRoom() {
   const [timeFilter, setTimeFilter] = useState('all'); // 'all' | '1week' | '1month' | '1year'
   const [loading, setLoading] = useState(false);
 
-  const [activeHomestayId, setActiveHomestayId] = useState(localStorage.getItem('ownerActiveHomestayId') || 'all');
+  const normalizeActiveId = (val) => (!val || val === 'all' || val === 'null' || val === 'undefined') ? 'all' : String(val);
+
+  const [activeHomestayId, setActiveHomestayId] = useState(() =>
+    normalizeActiveId(localStorage.getItem('ownerActiveHomestayId'))
+  );
   const [homestaysList, setHomestaysList] = useState([]);
 
   // Danh sách các loại phòng động có trong hệ thống
@@ -85,7 +89,7 @@ export default function ManageRoom() {
   const currentHomestayName = useMemo(() => {
     if (!activeHomestayId || activeHomestayId === 'all') return 'Tất cả cơ sở Homestay';
     const found = homestaysList.find(h => String(h.id) === String(activeHomestayId));
-    return found ? found.name : 'Tất cả cơ sở Homestay';
+    return found ? found.name : `Homestay #${activeHomestayId}`;
   }, [homestaysList, activeHomestayId]);
 
   // Fetch real rooms from backend DB & sync with Active Homestay selection
@@ -93,7 +97,7 @@ export default function ManageRoom() {
     fetchRealRooms();
 
     const handleSync = () => {
-      setActiveHomestayId(localStorage.getItem('ownerActiveHomestayId'));
+      setActiveHomestayId(normalizeActiveId(localStorage.getItem('ownerActiveHomestayId')));
     };
     window.addEventListener('ownerActiveHomestayChanged', handleSync);
     return () => window.removeEventListener('ownerActiveHomestayChanged', handleSync);
@@ -104,67 +108,79 @@ export default function ManageRoom() {
     try {
       const user = authService.getCurrentUser();
       const ownerId = user?.id || 1;
-      const token = localStorage.getItem('token');
+      const token = user?.token || localStorage.getItem('token');
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
       let homestayMap = {};
 
-      let hsRes = await fetch(`http://localhost:8081/api/admin/homestays?ownerId=${ownerId}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      if (!hsRes.ok) {
-        hsRes = await fetch(`http://localhost:8081/api/public/admin/homestays?ownerId=${ownerId}`);
-      }
-      if (hsRes.ok) {
-        const hsData = await hsRes.json();
-        if (Array.isArray(hsData)) {
-          setHomestaysList(hsData);
-          hsData.forEach(h => {
-            homestayMap[h.id] = h.name;
-          });
+      // Gọi song song homestays và rooms của owner để tải nhanh gấp đôi
+      const fetchHs = async () => {
+        let res = await fetch(`http://localhost:8081/api/admin/homestays?ownerId=${ownerId}`, { headers });
+        if (!res.ok) {
+          res = await fetch(`http://localhost:8081/api/public/admin/homestays?ownerId=${ownerId}`);
         }
+        return res.ok ? await res.json() : [];
+      };
+
+      const fetchRms = async () => {
+        let res = await fetch(`http://localhost:8081/api/admin/rooms?ownerId=${ownerId}`, { headers });
+        if (!res.ok) {
+          res = await fetch(`http://localhost:8081/api/public/admin/rooms?ownerId=${ownerId}`);
+        }
+        return res.ok ? await res.json() : [];
+      };
+
+      const [hsData, roomsData] = await Promise.all([fetchHs(), fetchRms()]);
+
+      if (Array.isArray(hsData)) {
+        setHomestaysList(hsData);
+        hsData.forEach(h => {
+          homestayMap[h.id] = h.name;
+        });
       }
 
-      let roomRes = await fetch(`http://localhost:8081/api/admin/rooms?ownerId=${ownerId}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      if (!roomRes.ok) {
-        roomRes = await fetch(`http://localhost:8081/api/public/admin/rooms?ownerId=${ownerId}`);
-      }
-      if (roomRes.ok) {
-        const roomsData = await roomRes.json();
-        if (Array.isArray(roomsData) && roomsData.length > 0) {
-          const mappedRooms = roomsData.map(r => {
-            const hsName = homestayMap[r.homestayId] || 'Homestay';
-            const rName = r.roomName || r.name || `Phòng ${r.id}`;
-            const rCode = r.code || r.roomCode || `P.${r.id}`;
-            const rImg = r.image || r.thumb || r.primaryImage || (Array.isArray(r.images) && r.images.length > 0 ? r.images[0] : null) || getRoomFallbackImage(r.id, r.roomType || r.type, rName);
-            return {
-              id: r.id,
-              homestayId: r.homestayId || 1,
-              homestayName: hsName,
-              code: rCode,
-              name: rName,
-              fullName: `${rName} (${hsName})`,
-              type: r.roomType || 'Garden View',
-              capacity: r.capacity || 2,
-              capacityLabel: `${r.capacity || 2} khách`,
-              bed: r.bedCount ? `${r.bedCount} Giường đôi` : '1 Giường King',
-              floor: 'Tầng 1',
-              price: r.pricePerNight ? Number(r.pricePerNight) : (r.price ? Number(r.price) : 850000),
-              status: (r.status || 'AVAILABLE').toLowerCase() === 'available' ? 'available' : ((r.status || '').toLowerCase() === 'occupied' ? 'occupied' : ((r.status || '').toLowerCase() === 'maintenance' ? 'maintenance' : 'available')),
-              description: r.description || `Không gian nghỉ dưỡng tại ${hsName}`,
-              amenities: r.amenities || ['Wifi', 'Điều hòa Inverter', 'Phòng tắm riêng'],
-              image: rImg,
-              images: r.images && r.images.length > 0 ? r.images : [rImg],
-              stay: 'Phòng sạch sẽ sẵn sàng đón khách',
-              createdAt: r.createdAt || r.createdDate || new Date(Date.now() - (r.id % 8 * 8 + 2) * 86400000).toISOString()
-            };
-          });
-          setRoomsList(mappedRooms);
-          return;
-        } else if (Array.isArray(roomsData) && roomsData.length === 0 && initialRoomsData?.rooms?.length > 0) {
-          setRoomsList(initialRoomsData.rooms);
-          return;
+      if (Array.isArray(roomsData) && roomsData.length > 0) {
+        const mappedRooms = roomsData.map(r => {
+          const hsName = homestayMap[r.homestayId] || 'Homestay';
+          const rName = r.roomName || r.name || `Phòng ${r.id}`;
+          const rCode = r.code || r.roomCode || `P.${r.id}`;
+          const rImg = r.image || r.thumb || r.primaryImage || (Array.isArray(r.images) && r.images.length > 0 ? r.images[0] : null) || getRoomFallbackImage(r.id, r.roomType || r.type, rName);
+          return {
+            id: r.id,
+            homestayId: r.homestayId || 1,
+            homestayName: hsName,
+            code: rCode,
+            name: rName,
+            fullName: `${rName} (${hsName})`,
+            type: r.roomType || 'Garden View',
+            capacity: r.capacity || 2,
+            capacityLabel: `${r.capacity || 2} khách`,
+            bed: r.bedCount ? `${r.bedCount} Giường đôi` : '1 Giường King',
+            floor: 'Tầng 1',
+            price: r.pricePerNight ? Number(r.pricePerNight) : (r.price ? Number(r.price) : 850000),
+            status: (r.status || 'AVAILABLE').toLowerCase() === 'available' ? 'available' : ((r.status || '').toLowerCase() === 'occupied' ? 'occupied' : ((r.status || '').toLowerCase() === 'maintenance' ? 'maintenance' : 'available')),
+            description: r.description || `Không gian nghỉ dưỡng tại ${hsName}`,
+            amenities: r.amenities || ['Wifi', 'Điều hòa Inverter', 'Phòng tắm riêng'],
+            image: rImg,
+            images: r.images && r.images.length > 0 ? r.images : [rImg],
+            stay: 'Phòng sạch sẽ sẵn sàng đón khách',
+            createdAt: r.createdAt || r.createdDate || new Date(Date.now() - (r.id % 8 * 8 + 2) * 86400000).toISOString()
+          };
+        });
+
+        // Nếu ownerActiveHomestayId đang lưu trong localStorage không khớp cơ sở nào có phòng của owner -> tự động chuyển về 'all'
+        const currentStored = normalizeActiveId(localStorage.getItem('ownerActiveHomestayId'));
+        if (currentStored !== 'all') {
+          const hasMatchingRooms = mappedRooms.some(r => String(r.homestayId) === String(currentStored));
+          if (!hasMatchingRooms) {
+            setActiveHomestayId('all');
+          }
         }
+
+        setRoomsList(mappedRooms);
+        return;
+      } else if (Array.isArray(roomsData) && roomsData.length === 0 && initialRoomsData?.rooms?.length > 0) {
+        setRoomsList(initialRoomsData.rooms);
+        return;
       }
       setRoomsList(initialRoomsData?.rooms || []);
     } catch (err) {
@@ -1307,6 +1323,37 @@ export default function ManageRoom() {
               </div>
             );
           })}
+          {paginatedRooms.length === 0 && (
+            <div style={{ gridColumn: '1 / -1', background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '16px', padding: '40px 24px', textAlign: 'center' }}>
+              <span className="material-symbols-outlined" style={{ fontSize: '42px', color: '#94a3b8' }}>meeting_room</span>
+              <h3 style={{ margin: '10px 0 6px', fontSize: '16px', fontWeight: 700, color: '#0f172a' }}>
+                {loading ? 'Đang tải danh sách phòng...' : 'Không có phòng nào khớp bộ lọc hiện tại'}
+              </h3>
+              <p style={{ margin: '0 0 16px', fontSize: '13.5px', color: '#64748b' }}>
+                {roomsList.length > 0
+                  ? `Đang có tổng cộng ${roomsList.length} phòng trong hệ thống. Bấm nút bên dưới để hiển thị tất cả.`
+                  : 'Chưa có phòng nào được tạo cho cơ sở này.'}
+              </p>
+              {roomsList.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('all');
+                    setSearchQuery('');
+                    setRoomTypeFilter('all');
+                    setSortBy('default');
+                    setTimeFilter('all');
+                    setActiveHomestayId('all');
+                    localStorage.setItem('ownerActiveHomestayId', 'all');
+                    window.dispatchEvent(new Event('ownerActiveHomestayChanged'));
+                  }}
+                  style={{ padding: '9px 18px', borderRadius: '10px', background: '#166534', color: '#ffffff', border: 'none', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  Hiển thị tất cả {roomsList.length} phòng
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* THANH PHÂN TRANG */}

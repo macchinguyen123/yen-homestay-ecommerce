@@ -155,6 +155,7 @@ export default function ManageReviews() {
             roomName: r.homestayName || 'Homestay',
             rating: r.rating || 5,
             createdAt: r.reviewedAt || 'Vừa xong',
+            comment: r.comment || '',
             content: r.comment || '',
             images: [],
             sentiment: r.sentiment,
@@ -205,7 +206,8 @@ export default function ManageReviews() {
 
       // Chuẩn hóa và chạy AI Sentiment & Aspect Analysis cho từng review thực tế
       const mapped = rawReviews.map((r, idx) => {
-        const nlp = analyzeReviewNLP(r.comment, r.rating || 5);
+        const reviewText = r.comment || r.content || '';
+        const nlp = analyzeReviewNLP(reviewText, r.rating || 5);
         const name = r.touristName || r.customerName || `Khách du lịch #${idx + 1}`;
         const initials = name
           .split(' ')
@@ -215,30 +217,36 @@ export default function ManageReviews() {
           .slice(-2)
           .toUpperCase() || 'KH';
 
+        const parsedAspects = (Array.isArray(r.aspectTags) && r.aspectTags.length > 0)
+          ? r.aspectTags
+          : typeof r.aspectTags === 'string' && r.aspectTags.trim()
+          ? r.aspectTags.split(',').map((s) => s.trim()).filter(Boolean)
+          : nlp.aspectTags;
+
+        const cleanSummary = (r.aiSummary && r.aiSummary.trim() && r.aiSummary.trim() !== 'Đánh giá của khách lưu trú.')
+          ? r.aiSummary
+          : nlp.aiSummary;
+
         return {
           id: r.id || r.reviewId || idx + 1,
           customerName: name,
           customerInitials: initials,
           customerType: r.rating >= 5 ? 'Khách thân thiết' : 'Khách lưu trú',
           roomName: r.roomName || r.homestayName || 'Phòng nghỉ homestay',
-          stayPeriod: r.formattedDate || 'Gần đây',
+          stayPeriod: r.formattedDate || r.createdAt || 'Gần đây',
           rating: r.rating || 5,
-          createdAt: r.formattedDate || r.reviewedAt || 'Gần đây',
-          content: r.comment || '',
+          createdAt: r.formattedDate || r.reviewedAt || r.createdAt || 'Gần đây',
+          content: reviewText,
           images: Array.isArray(r.images)
             ? r.images.map((img) => (typeof img === 'string' ? { url: img, caption: 'Ảnh thực tế' } : img))
             : [],
           sentiment: r.sentiment || nlp.sentiment,
           sentimentScore: r.sentimentScore || nlp.sentimentScore,
-          aspectTags: Array.isArray(r.aspectTags)
-            ? r.aspectTags
-            : typeof r.aspectTags === 'string' && r.aspectTags.trim()
-            ? r.aspectTags.split(',').map((s) => s.trim())
-            : nlp.aspectTags,
-          aiSummary: r.aiSummary || nlp.aiSummary,
+          aspectTags: parsedAspects.length > 0 ? parsedAspects : nlp.aspectTags,
+          aiSummary: cleanSummary,
           reply: r.ownerReply
             ? {
-                hostName: 'Chủ nhà (Lê Thị Mai)',
+                hostName: `Chủ nhà (${user?.fullName || 'Homestay'})`,
                 repliedAt: 'Đã phản hồi',
                 content: r.ownerReply
               }
@@ -1404,6 +1412,23 @@ export default function ManageReviews() {
                       ))}
                   </div>
 
+                  {/* Nội dung đánh giá của khách hàng */}
+                  <div
+                    className="review-comment-body"
+                    style={{
+                      fontSize: '14.5px',
+                      lineHeight: 1.65,
+                      color: '#0f172a',
+                      background: '#ffffff',
+                      border: '1px solid #e2e8f0',
+                      borderRadius: '10px',
+                      padding: '12px 14px',
+                      marginBottom: '12px'
+                    }}
+                  >
+                    {review.content ? `“${review.content}”` : <span style={{ color: '#94a3b8', fontStyle: 'italic' }}>(Khách không để lại bình luận chi tiết)</span>}
+                  </div>
+
                   {/* KHỐI TÓM TẮT & GỢI Ý CỦA AI */}
                   {review.aiSummary && (
                     <div
@@ -1432,11 +1457,6 @@ export default function ManageReviews() {
                       </div>
                     </div>
                   )}
-
-                  {/* Nội dung đánh giá */}
-                  <p className="review-comment-body" style={{ fontSize: '14.5px', lineHeight: 1.6, color: '#1e293b' }}>
-                    {review.content}
-                  </p>
 
                   {/* Ảnh đính kèm (nếu có) */}
                   {review.images && review.images.length > 0 && (

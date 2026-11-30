@@ -30,7 +30,9 @@ public class ChatbotController {
     public ResponseEntity<Map<String, Object>> health() {
         return ResponseEntity.ok(Map.of(
                 "status", "UP",
-                "service", "Yen Homestay 2-Stage AI Chatbot",
+                "service", "Yen Homestay 2-Tier AI Chatbot",
+                "tier1", "Google Gemini API",
+                "tier2", "Ollama (Local LLM Fallback)",
                 "pipeline", "EXTRACT -> DB QUERY -> ANSWER"
         ));
     }
