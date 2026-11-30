@@ -22,6 +22,7 @@ import jakarta.annotation.PostConstruct;
 import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.Optional;
+import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
 
@@ -56,7 +57,7 @@ public class AuthService {
             .build();
             log.info("GoogleIdTokenVerifier đã được khởi tạo với Client ID: {}", googleClientId);
         } else {
-            log.warn("google.client-id chưa được cấu hình. Đăng nhập Google sẽ dùng GoogleUserInfo endpoint thay thế.");
+            log.warn("google.client-id chưa được cấu hình. Đăng nhập Google bị tắt cho đến khi cấu hình GOOGLE_CLIENT_ID.");
         }
     }
 
@@ -64,53 +65,73 @@ public class AuthService {
      * Đăng nhập bằng Google ID Token (gốc).
      */
     public LoginResponse loginWithGoogle(GoogleLoginRequest request) {
-        if (request.getIdToken() == null || request.getIdToken().isBlank()) {
-            return LoginResponse.builder().success(false).message("ID Token không được để trống!").build();
+        if (request == null || ((request.getIdToken() == null || request.getIdToken().isBlank())
+                && (request.getAccessToken() == null || request.getAccessToken().isBlank()))) {
+            return LoginResponse.builder().success(false).message("Thông tin xác thực Google bị thiếu!").build();
         }
 
         try {
             String email;
             String fullName;
             String avatar;
+            boolean emailVerified;
 
-            if (googleVerifier != null) {
+            if (request.getAccessToken() != null && !request.getAccessToken().isBlank()) {
+                Map<?, ?> profile = fetchGoogleUserInfo(request.getAccessToken());
+                email = asString(profile.get("email"));
+                fullName = asString(profile.get("name"));
+                avatar = asString(profile.get("picture"));
+                emailVerified = Boolean.TRUE.equals(profile.get("email_verified"))
+                        || "true".equalsIgnoreCase(asString(profile.get("email_verified")));
+            } else {
+                if (googleVerifier == null) {
+                    return LoginResponse.builder().success(false)
+                            .message("Chưa cấu hình Google Client ID trên máy chủ!").build();
+                }
                 GoogleIdToken idToken = googleVerifier.verify(request.getIdToken());
                 if (idToken == null) {
-                    return LoginResponse.builder().success(false).message("Google ID Token không hợp lệ hoặc đã hết hạn!").build();
+                    return LoginResponse.builder().success(false)
+                            .message("Google ID Token không hợp lệ hoặc đã hết hạn!").build();
                 }
                 GoogleIdToken.Payload payload = idToken.getPayload();
                 email = payload.getEmail();
                 fullName = (String) payload.get("name");
                 avatar = (String) payload.get("picture");
-            } else {
-                return LoginResponse.builder().success(false)
-                        .message("Chưa cấu hình Google Client ID trên máy chủ! Vui lòng dùng đăng nhập bình thường.").build();
+                emailVerified = Boolean.TRUE.equals(payload.get("email_verified"));
             }
 
             if (email == null || email.isBlank()) {
                 return LoginResponse.builder().success(false).message("Không lấy được email từ tài khoản Google!").build();
             }
-            email = email.toLowerCase().trim();
+            if (!emailVerified) {
+                return LoginResponse.builder().success(false).message("Email Google chưa được xác minh!").build();
+            }
+            email = email.trim().toLowerCase();
+            if (fullName == null || fullName.isBlank()) fullName = email.substring(0, email.indexOf('@'));
 
-            Optional<User> userOpt = userRepository.findByEmail(email);
-
-            if (userOpt.isEmpty()) {
-                log.warn("Đăng nhập Google thất bại - Email chưa tồn tại trong CSDL: {}", email);
-                return LoginResponse.builder()
-                        .success(false)
-                        .notRegistered(true)
+            User user = userRepository.findByEmailIgnoreCase(email).orElse(null);
+            if (user == null) {
+                User newUser = User.builder()
                         .email(email)
-                        .fullName(fullName)
-                        .message("Email (" + email + ") chưa được đăng ký trong hệ thống! Vui lòng tạo tài khoản mới.")
+                        .fullName(fullName.trim())
+                        .password(passwordEncoder.encode(UUID.randomUUID().toString()))
+                        .role("USER")
+                        .status("ACTIVE")
+                        .avatar(avatar)
                         .build();
+                try {
+                    user = userRepository.save(newUser);
+                    log.info("Tạo tài khoản khách từ Google thành công: {}", email);
+                } catch (org.springframework.dao.DataIntegrityViolationException duplicateRace) {
+                    user = userRepository.findByEmailIgnoreCase(email)
+                            .orElseThrow(() -> duplicateRace);
+                }
             }
 
-            User user = userOpt.get();
             if ("BLOCKED".equalsIgnoreCase(user.getStatus())
                     || "BANNED".equalsIgnoreCase(user.getStatus())
                     || "SUSPENDED".equalsIgnoreCase(user.getStatus())) {
-                return LoginResponse.builder().success(false)
-                        .message("Tài khoản của bạn đã bị khóa!").build();
+                return LoginResponse.builder().success(false).message("Tài khoản của bạn đã bị khóa!").build();
             }
             if (!"ACTIVE".equalsIgnoreCase(user.getStatus())) {
                 user.setStatus("ACTIVE");
@@ -132,77 +153,29 @@ public class AuthService {
                     .avatar(user.getAvatar())
                     .token(sessionTokenService.issue(user.getId()))
                     .build();
-
         } catch (Exception e) {
-            log.error("Lỗi xác thực Google ID Token: {}", e.getMessage());
+            log.error("Lỗi xác thực Google: {}", e.getMessage());
             return LoginResponse.builder().success(false)
                     .message("Xác thực Google thất bại. Vui lòng thử lại!").build();
         }
     }
 
-    /**
-     * Đăng nhập bằng Google UserInfo.
-     */
-    public LoginResponse loginWithGoogleUserInfo(GoogleUserInfoRequest request) {
-        String email = request.getEmail();
-        if (email == null || email.isBlank()) {
-            return LoginResponse.builder().success(false).message("Không lấy được email từ Google!").build();
-        }
-        email = email.toLowerCase().trim();
-
-        String fullName = request.getFullName();
-        if (fullName == null || fullName.isBlank()) fullName = email.split("@")[0];
-        String avatar = request.getAvatar();
-
+    private Map<?, ?> fetchGoogleUserInfo(String accessToken) throws java.io.IOException {
+        com.google.api.client.http.HttpRequest request = new NetHttpTransport()
+                .createRequestFactory()
+                .buildGetRequest(new com.google.api.client.http.GenericUrl("https://www.googleapis.com/oauth2/v3/userinfo"));
+        request.getHeaders().setAuthorization("Bearer " + accessToken);
+        com.google.api.client.http.HttpResponse response = request.execute();
         try {
-            Optional<User> userOpt = userRepository.findByEmail(email);
-
-            if (userOpt.isEmpty()) {
-                log.warn("Đăng nhập Google UserInfo thất bại - Email chưa tồn tại trong CSDL: {}", email);
-                return LoginResponse.builder()
-                        .success(false)
-                        .notRegistered(true)
-                        .email(email)
-                        .fullName(fullName)
-                        .message("Email (" + email + ") chưa được đăng ký trong hệ thống! Vui lòng tạo tài khoản mới.")
-                        .build();
-            }
-
-            User user = userOpt.get();
-            if ("BLOCKED".equalsIgnoreCase(user.getStatus())
-                    || "BANNED".equalsIgnoreCase(user.getStatus())
-                    || "SUSPENDED".equalsIgnoreCase(user.getStatus())) {
-                return LoginResponse.builder().success(false)
-                        .message("Tài khoản của bạn đã bị khóa!").build();
-            }
-            if (!"ACTIVE".equalsIgnoreCase(user.getStatus())) {
-                user.setStatus("ACTIVE");
-                userRepository.save(user);
-            }
-            if ((user.getAvatar() == null || user.getAvatar().isBlank()) && avatar != null && !avatar.isBlank()) {
-                user.setAvatar(avatar);
-                userRepository.save(user);
-            }
-
-            return LoginResponse.builder()
-                    .success(true)
-                    .message("Đăng nhập Google thành công!")
-                    .id(user.getId())
-                    .email(user.getEmail())
-                    .phoneNumber(user.getPhoneNumber())
-                    .fullName(user.getFullName())
-                    .role(user.getRole())
-                    .avatar(user.getAvatar())
-                    .token(sessionTokenService.issue(user.getId()))
-                    .build();
-
-        } catch (Exception e) {
-            log.error("Lỗi loginWithGoogleUserInfo: {}", e.getMessage());
-            return LoginResponse.builder().success(false)
-                    .message("Lỗi xử lý đăng nhập Google. Vui lòng thử lại!").build();
+            return GsonFactory.getDefaultInstance().fromString(response.parseAsString(), Map.class);
+        } finally {
+            response.disconnect();
         }
     }
 
+    private String asString(Object value) {
+        return value == null ? null : String.valueOf(value);
+    }
     /**
      * Đăng nhập bằng Facebook:
      * - Nếu email/tài khoản Facebook đã tồn tại trong CSDL -> Đăng nhập thành công ngay.
@@ -226,7 +199,7 @@ public class AuthService {
         String avatar = request.getAvatar();
 
         try {
-            Optional<User> userOpt = userRepository.findByEmail(email);
+            Optional<User> userOpt = userRepository.findByEmailIgnoreCase(email);
             User user;
 
             if (userOpt.isEmpty()) {
@@ -469,7 +442,7 @@ public class AuthService {
                     .build();
         }
 
-        Optional<User> userOpt = userRepository.findByEmail(email);
+        Optional<User> userOpt = userRepository.findByEmailIgnoreCase(email);
         if (userOpt.isEmpty()) {
             return AuthMessageResponse.builder()
                     .success(false)
@@ -565,7 +538,7 @@ public class AuthService {
                     .build();
         }
 
-        Optional<User> userOpt = userRepository.findByEmail(email);
+        Optional<User> userOpt = userRepository.findByEmailIgnoreCase(email);
         if (userOpt.isEmpty()) {
             return AuthMessageResponse.builder()
                     .success(false)
