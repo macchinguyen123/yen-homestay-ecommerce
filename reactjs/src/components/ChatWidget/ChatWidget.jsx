@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { 
   X, Send, Bot, Sparkles, MapPin, Star, ArrowRight, RotateCcw, ChevronDown
 } from 'lucide-react';
@@ -30,6 +30,17 @@ export default function ChatWidget() {
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
   const navigate = useNavigate();
+  const location = useLocation();
+  const isHiddenRoute =
+    location.pathname.startsWith('/admin') ||
+    location.pathname.startsWith('/owner');
+
+  // Tự động đóng chat nếu điều hướng sang trang Admin hoặc Owner
+  useEffect(() => {
+    if (isHiddenRoute && isOpen) {
+      setIsOpen(false);
+    }
+  }, [isHiddenRoute, isOpen]);
 
   // Lắng nghe sự kiện click từ nút Trợ lý AI trên Header
   useEffect(() => {
@@ -113,6 +124,23 @@ export default function ChatWidget() {
     ]);
   };
 
+  // Render text kèm markdown **in đậm**
+  const renderFormattedText = (segment) => {
+    if (!segment) return null;
+    const cleaned = segment.replace(/^\s*\*\s+/gm, '• ');
+    const boldParts = cleaned.split(/(\*\*[^*]+\*\*)/g);
+    return boldParts.map((chunk, i) => {
+      if (chunk.startsWith('**') && chunk.endsWith('**') && chunk.length > 4) {
+        return (
+          <strong key={i} className="yen-text-bold">
+            {chunk.slice(2, -2)}
+          </strong>
+        );
+      }
+      return <React.Fragment key={i}>{chunk}</React.Fragment>;
+    });
+  };
+
   // Render text kèm thẻ [[card:ID]]
   const renderMessageContent = (text, homestays = []) => {
     if (!text) return null;
@@ -139,15 +167,16 @@ export default function ChatWidget() {
             }
             return null;
           }
+          if (!part || !part.trim()) return null;
           return (
-            <span key={idx} style={{ whiteSpace: 'pre-wrap' }}>
-              {part}
+            <span key={idx} className="yen-message-text-segment">
+              {renderFormattedText(part.trim())}
             </span>
           );
         })}
 
         {/* Nếu homestays có kết quả mà chưa được render thẻ inline, hiển thị bổ sung ở cuối */}
-        {homestays && homestays.length > 0 && (
+        {homestays && homestays.filter((h) => !renderedCardIds.has(h.id)).length > 0 && (
           <div className="yen-cards-extra-container">
             {homestays
               .filter((h) => !renderedCardIds.has(h.id))
@@ -163,6 +192,10 @@ export default function ChatWidget() {
       </div>
     );
   };
+
+  if (isHiddenRoute) {
+    return null;
+  }
 
   return createPortal(
     <div className="yen-chat-root">
@@ -199,7 +232,7 @@ export default function ChatWidget() {
                   Bé Yến · Trợ lý AI
                   <Sparkles size={14} className="yen-sparkle-icon" />
                 </h4>
-                <p className="yen-sub-title">Yên Homestay · Tìm phòng & Tư vấn</p>
+                <p className="yen-sub-title">Yên Homestay · Tư vấn 24/7</p>
               </div>
             </div>
             <div className="yen-header-control-btns">

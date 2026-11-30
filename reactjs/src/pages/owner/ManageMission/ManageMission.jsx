@@ -99,9 +99,10 @@ export default function ManageMission() {
       setLoading(true);
       setLoadError('');
       const user = JSON.parse(localStorage.getItem('user') || 'null');
-      if (!user?.token) throw new Error('Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại.');
+      const token = user?.token || localStorage.getItem('token');
+      if (!token) throw new Error('Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại.');
       const apiBase = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8081/api/auth').replace(/\/auth\/?$/, '');
-      const hsRes = await fetch(`${apiBase}/owner/homestays`, { headers: { Authorization: `Bearer ${user.token}` } });
+      const hsRes = await fetch(`${apiBase}/owner/homestays`, { headers: { Authorization: `Bearer ${token}` } });
       if (!hsRes.ok) throw new Error('Không tải được danh sách cơ sở của chủ homestay.');
       const hsList = await hsRes.json();
       const ownedHomestays = Array.isArray(hsList) ? hsList : [];
@@ -137,7 +138,7 @@ export default function ManageMission() {
     } catch (err) {
       console.error('Lỗi nạp dữ liệu nhiệm vụ:', err);
       setLoadError(err.message || 'Không thể tải dữ liệu nhiệm vụ từ máy chủ.');
-      setOwnerHomestays([]); setMissions([]); setSubmissions([]); setTopGuests([]); setRewardStock([]);
+      setMissions([]); setSubmissions([]); setTopGuests([]); setRewardStock([]);
       setStats({ activeMissions: 0, pendingToday: 0, participantGuests: 0, rewardedVouchers: 0, interactionRate: 0 });
     } finally {
       setLoading(false);
@@ -499,7 +500,19 @@ export default function ManageMission() {
           </div>
         </div>
 
-        {loadError && <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{loadError}</div>}
+        {loadError && (
+          <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 flex items-center justify-between gap-3 flex-wrap">
+            <span>{loadError}</span>
+            {(loadError.includes('401') || loadError.toLowerCase().includes('đăng nhập')) && (
+              <a
+                href="/login"
+                className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold whitespace-nowrap transition-colors"
+              >
+                Đăng nhập lại
+              </a>
+            )}
+          </div>
+        )}
 
         {/* ── TIME FILTER TOOLBAR (Tất cả, 1 tuần, 1 tháng, 1 năm) ── */}
         <div className="flex items-center justify-between gap-space-sm bg-surface-container-lowest px-4 py-3 rounded-xl border border-surface-container shadow-sm flex-wrap">

@@ -26,6 +26,7 @@ public class ChatbotDTO {
         private List<HomestayCardDTO> homestays;
         private String intent;
         private String criteriaJson;
+        private String provider;
     }
 
     @Getter

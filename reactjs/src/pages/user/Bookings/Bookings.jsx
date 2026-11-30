@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useCallback } from 'react';
+import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { authService } from '../../../services/authService';
 import { bookingService } from '../../../services/bookingService';
@@ -35,6 +35,8 @@ export default function Bookings() {
   const [starRating, setStarRating] = useState(5);
   const [reviewTitle, setReviewTitle] = useState('');
   const [reviewContent, setReviewContent] = useState('');
+  const [selectedPhotos, setSelectedPhotos] = useState([]);
+  const photoInputRef = useRef(null);
 
   // Complaint Modal State
   const [complaintModalOpen, setComplaintModalOpen] = useState(false);
@@ -131,6 +133,91 @@ export default function Bookings() {
     });
   }, [userBookings, currentFilter, searchQuery]);
 
+  const LOCAL_PHOTO_KEY = (bkId) => `yen_local_checkin_photos_${bkId}`;
+
+  const compressImageToDataUrl = (file) =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const rawUrl = ev.target.result;
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const maxDim = 800;
+            let { width, height } = img;
+            if (width > maxDim || height > maxDim) {
+              if (width > height) {
+                height = Math.round((height * maxDim) / width);
+                width = maxDim;
+              } else {
+                width = Math.round((width * maxDim) / height);
+                height = maxDim;
+              }
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, width, height);
+            resolve(canvas.toDataURL('image/jpeg', 0.75));
+          } catch {
+            resolve(rawUrl);
+          }
+        };
+        img.onerror = () => resolve(rawUrl);
+        img.src = rawUrl;
+      };
+      reader.onerror = () => reject(new Error('Không đọc được tệp ảnh'));
+      reader.readAsDataURL(file);
+    });
+
+  const savePhotosLocal = (bkId, photos) => {
+    if (!bkId) return;
+    try {
+      localStorage.setItem(LOCAL_PHOTO_KEY(bkId), JSON.stringify(photos));
+    } catch (e) {
+      console.warn('Bộ nhớ localStorage đầy, giữ ảnh trong phiên hiện tại:', e);
+    }
+  };
+
+  const handlePhotoFileChange = async (e) => {
+    const files = Array.from(e.target.files || []).filter((f) => f.type.startsWith('image/'));
+    e.target.value = '';
+    if (files.length === 0) {
+      showToast('Vui lòng chọn tệp hình ảnh hợp lệ (.jpg, .png, .webp...)');
+      return;
+    }
+
+    const remainingSlots = Math.max(0, 5 - selectedPhotos.length);
+    if (remainingSlots === 0) {
+      showToast('Bạn chỉ có thể đính kèm tối đa 5 ảnh!');
+      return;
+    }
+
+    const filesToAdd = files.slice(0, remainingSlots);
+    try {
+      const converted = await Promise.all(
+        filesToAdd.map(async (f, idx) => ({
+          id: `${Date.now()}_${idx}_${f.name}`,
+          name: f.name,
+          dataUrl: await compressImageToDataUrl(f),
+        }))
+      );
+      const next = [...selectedPhotos, ...converted].slice(0, 5);
+      setSelectedPhotos(next);
+      savePhotosLocal(activeTaskBkId, next);
+      showToast(`Đã lưu ${converted.length} ảnh từ thiết bị vào máy!`);
+    } catch {
+      showToast('Không thể đọc ảnh từ thiết bị, vui lòng thử ảnh khác.');
+    }
+  };
+
+  const handleRemovePhoto = (photoId) => {
+    const next = selectedPhotos.filter((p) => p.id !== photoId);
+    setSelectedPhotos(next);
+    savePhotosLocal(activeTaskBkId, next);
+  };
+
   // Task Modal Handler
   const openTaskModal = (bkId, item = null) => {
     setActiveTaskBkId(bkId);
@@ -144,6 +231,12 @@ export default function Bookings() {
     setStarRating(5);
     setReviewTitle('');
     setReviewContent('');
+    try {
+      const savedPhotos = JSON.parse(localStorage.getItem(LOCAL_PHOTO_KEY(bkId)) || '[]');
+      setSelectedPhotos(Array.isArray(savedPhotos) ? savedPhotos : []);
+    } catch {
+      setSelectedPhotos([]);
+    }
   };
 
   const handleTaskSubmit = async (e) => {
@@ -164,6 +257,7 @@ export default function Bookings() {
         rating: starRating,
         title: reviewTitle,
         comment: reviewContent,
+        images: selectedPhotos.length > 0 ? JSON.stringify(selectedPhotos.map((p) => p.dataUrl)) : undefined,
       });
       if (!res?.success) { showToast(res?.message || 'Gửi đánh giá thất bại!'); return; }
       setTaskModalOpen(false);
@@ -579,11 +673,80 @@ export default function Bookings() {
                 </div>
 
                 <div className="form-group-review">
-                  <label>4. Đính kèm ảnh check-in thực tế</label>
-                  <div className="photo-upload-box" onClick={() => showToast('Đã chọn 2 ảnh check-in!')}>
+                  <label>4. Đính kèm ảnh check-in thực tế ({selectedPhotos.length}/5)</label>
+                  <input
+                    ref={photoInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    style={{ display: 'none' }}
+                    onChange={handlePhotoFileChange}
+                  />
+                  <div
+                    className="photo-upload-box"
+                    onClick={() => photoInputRef.current?.click()}
+                    role="button"
+                    tabIndex={0}
+                  >
                     <i className="bi bi-camera-fill" />
-                    <p><b>Bấm để chọn ảnh từ thiết bị</b> (Tối đa 5 ảnh)</p>
+                    <p><b>Bấm để chọn ảnh từ thiết bị</b> (Tối đa 5 ảnh · Lưu trực tiếp trên máy)</p>
                   </div>
+                  {selectedPhotos.length > 0 && (
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fill, minmax(78px, 1fr))',
+                        gap: 8,
+                        marginTop: 10
+                      }}
+                    >
+                      {selectedPhotos.map((photo) => (
+                        <div
+                          key={photo.id}
+                          style={{
+                            position: 'relative',
+                            aspectRatio: '1 / 1',
+                            borderRadius: 10,
+                            overflow: 'hidden',
+                            border: '1.5px solid #CBD5E1',
+                            background: '#F1F5F9'
+                          }}
+                        >
+                          <img
+                            src={photo.dataUrl}
+                            alt={photo.name}
+                            title={photo.name}
+                            style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleRemovePhoto(photo.id)}
+                            title="Xóa ảnh này"
+                            style={{
+                              position: 'absolute',
+                              top: 4,
+                              right: 4,
+                              width: 22,
+                              height: 22,
+                              borderRadius: '50%',
+                              border: 'none',
+                              background: 'rgba(15, 23, 42, 0.78)',
+                              color: '#fff',
+                              fontSize: 13,
+                              fontWeight: 700,
+                              lineHeight: 1,
+                              cursor: 'pointer',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center'
+                            }}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <button type="submit" className="btn-submit-review">

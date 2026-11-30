@@ -1,7 +1,7 @@
 const API_BASE_URL = `${(import.meta.env.VITE_API_BASE_URL || 'http://localhost:8081/api/auth').replace(/\/auth\/?$/, '')}/owner/missions`;
 
 const authHeaders = () => {
-  const token = JSON.parse(localStorage.getItem('user') || 'null')?.token;
+  const token = JSON.parse(localStorage.getItem('user') || 'null')?.token || localStorage.getItem('token');
   return { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) };
 };
 
@@ -12,6 +12,12 @@ async function request(path, options = {}) {
   });
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
+    if (response.status === 401) {
+      throw new Error(error.message || 'Phiên đăng nhập đã hết hạn hoặc không hợp lệ (HTTP 401). Vui lòng đăng nhập lại tài khoản Chủ homestay.');
+    }
+    if (response.status === 403) {
+      throw new Error(error.message || 'Bạn không có quyền quản lý nhiệm vụ của cơ sở này (HTTP 403).');
+    }
     throw new Error(error.message || `Yêu cầu thất bại (HTTP ${response.status}).`);
   }
   if (response.status === 204) return null;
