@@ -400,39 +400,38 @@ public class AuthService {
 
     public LoginResponse verifyEmail(String token) {
         Optional<VerificationToken> tokenOpt = tokenRepository.findByToken(token);
-        
         if (tokenOpt.isEmpty()) {
-            return LoginResponse.builder()
-                    .success(false)
-                    .message("Mã xác nhận không hợp lệ hoặc không tồn tại!")
-                    .build();
+            return LoginResponse.builder().success(false)
+                    .message("Mã xác nhận không hợp lệ hoặc không tồn tại!").build();
         }
-        
+
         VerificationToken verificationToken = tokenOpt.get();
+        User user = verificationToken.getUser();
+        boolean alreadyActive = user != null && Boolean.TRUE.equals(user.getActive());
+
         if (verificationToken.getExpiryDate().isBefore(LocalDateTime.now())) {
-            User expiredUser = verificationToken.getUser();
             tokenRepository.delete(verificationToken);
-            if (expiredUser != null && !Boolean.TRUE.equals(expiredUser.getActive())) {
-                userRepository.delete(expiredUser);
+            if (alreadyActive) {
+                return LoginResponse.builder().success(true)
+                        .message("Email đã được xác thực trước đó. Bạn có thể đăng nhập ngay.").build();
             }
-            return LoginResponse.builder()
-                    .success(false)
+            if (user != null) userRepository.delete(user);
+            return LoginResponse.builder().success(false)
                     .message("Link xác thực đã hết hạn sau 15 phút. Tài khoản chưa kích hoạt đã được xóa, vui lòng đăng ký lại.")
                     .build();
         }
-        
-        User user = verificationToken.getUser();
-        user.setActive(true);
-        userRepository.save(user);
-        
-        tokenRepository.delete(verificationToken);
-        
-        return LoginResponse.builder()
-                .success(true)
-                .message("Kích hoạt tài khoản thành công! Bạn có thể đăng nhập ngay bây giờ.")
+
+        if (!alreadyActive) {
+            user.setActive(true);
+            userRepository.save(user);
+        }
+        // Keep the token until its expiry so duplicate requests return success instead of a false error.
+        return LoginResponse.builder().success(true)
+                .message(alreadyActive
+                        ? "Email đã được xác thực trước đó. Bạn có thể đăng nhập ngay."
+                        : "Chúc mừng! Tài khoản đã được kích hoạt thành công. Bạn có thể đăng nhập ngay.")
                 .build();
     }
-
     public AuthMessageResponse forgotPassword(ForgotPasswordRequest request) {
         String email = request.getEmail() != null ? request.getEmail().trim() : "";
         if (email.isBlank()) {
