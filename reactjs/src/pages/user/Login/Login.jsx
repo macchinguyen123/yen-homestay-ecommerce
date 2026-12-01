@@ -26,11 +26,6 @@ export default function Login() {
   const [resetError, setResetError] = useState('');
   const [resetSuccess, setResetSuccess] = useState('');
 
-  // Modal & Cảnh báo đẹp khi Email Google / Facebook chưa có trong CSDL
-  const [unregisteredModalOpen, setUnregisteredModalOpen] = useState(false);
-  const [unregisteredData, setUnregisteredData] = useState({ email: '', name: '', avatar: '', from: 'google' });
-  const [unregisteredAlert, setUnregisteredAlert] = useState('');
-
   // Loading states cho Social Logins
   const [googleLoading, setGoogleLoading] = useState(false);
   const [facebookLoading, setFacebookLoading] = useState(false);
@@ -193,97 +188,48 @@ export default function Login() {
   /**
    * Đăng nhập bằng Google
    */
-  const handleGoogleLogin = useGoogleLogin({
-    flow: 'implicit',
-    onSuccess: async (tokenResponse) => {
-      setGoogleLoading(true);
-      try {
-        const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-          headers: { Authorization: `Bearer ${tokenResponse.access_token}` },
-        });
-        const userInfo = await userInfoRes.json();
-        const googleEmail = userInfo?.email?.toLowerCase()?.trim();
+  const handleGoogleLogin = async (accessToken) => {
+    setGoogleLoading(true);
+    try {
+      const result = await authService.loginWithGoogle(accessToken);
+      if (result?.success && result.user) {
+        const dbUser = result.user;
+        const rawRole = (dbUser.role || 'USER').toUpperCase();
+        const normalizedRole = rawRole === 'ADMIN' ? 'ADMIN' : (rawRole === 'OWNER' || rawRole === 'HOST') ? 'OWNER' : 'TOURIST';
+        const sessionRole = rawRole === 'ADMIN' ? 'admin' : (rawRole === 'OWNER' || rawRole === 'HOST') ? 'host' : 'guest';
 
-        if (!googleEmail) {
-          alert('Không tìm thấy địa chỉ email từ tài khoản Google của bạn. Vui lòng thử lại!');
-          return;
-        }
+        sessionStorage.setItem('isLoggedIn', 'true');
+        sessionStorage.setItem('userName', dbUser.fullName || dbUser.email);
+        sessionStorage.setItem('userId', String(dbUser.id));
+        sessionStorage.setItem('userRole', sessionRole);
+        localStorage.setItem('user_role', normalizedRole);
+        localStorage.setItem('user', JSON.stringify(dbUser));
+        window.dispatchEvent(new Event('storage'));
 
-        const existsInDb = await userService.checkEmailExists(googleEmail);
-        if (!existsInDb) {
-          setUnregisteredData({
-            email: userInfo.email,
-            name: userInfo.name || '',
-            avatar: userInfo.picture || '',
-            from: 'google',
-          });
-          setUnregisteredAlert(userInfo.email);
-          setUnregisteredModalOpen(true);
-          return;
-        }
+        if (normalizedRole === 'ADMIN') navigate('/admin/dashboard');
+        else if (normalizedRole === 'OWNER') navigate('/owner/dashboard');
+        else navigate(searchParams.get('redirect') || '/');
 
-        const result = await authService.loginWithGoogleUserInfo({
-          email: userInfo.email,
-          fullName: userInfo.name,
-          avatar: userInfo.picture,
-          googleId: userInfo.sub,
-        });
 
-        if (result && result.success && result.user) {
-          const dbUser = result.user;
-          const rawRole = (dbUser.role || 'USER').toUpperCase();
-          let normalizedRole = 'TOURIST';
-          let sessionRole = 'guest';
-          if (rawRole === 'ADMIN') { normalizedRole = 'ADMIN'; sessionRole = 'admin'; }
-          else if (rawRole === 'OWNER' || rawRole === 'HOST') { normalizedRole = 'OWNER'; sessionRole = 'host'; }
-
-          sessionStorage.setItem('isLoggedIn', 'true');
-          sessionStorage.setItem('userName', dbUser.fullName || dbUser.email);
-          sessionStorage.setItem('userId', String(dbUser.id));
-          sessionStorage.setItem('userRole', sessionRole);
-          localStorage.setItem('user_role', normalizedRole);
-          localStorage.setItem('user', JSON.stringify(dbUser));
-          window.dispatchEvent(new Event('storage'));
-
-          if (normalizedRole === 'ADMIN') navigate('/admin/dashboard');
-          else if (normalizedRole === 'OWNER') navigate('/owner/dashboard');
-          else {
-            const redirectUrl = searchParams.get('redirect');
-            navigate(redirectUrl || '/');
-          }
-        } else {
-          const isNotRegistered = result?.notRegistered || (
-            result?.message && (
-              result.message.toLowerCase().includes('chưa được đăng ký') ||
-              result.message.toLowerCase().includes('chưa tồn tại')
-            )
-          );
-
-          if (isNotRegistered) {
-            setUnregisteredData({
-              email: userInfo?.email || result?.email || googleEmail,
-              name: userInfo?.name || result?.fullName || '',
-              avatar: userInfo?.picture || '',
-              from: 'google',
-            });
-            setUnregisteredAlert(userInfo?.email || result?.email || googleEmail);
-            setUnregisteredModalOpen(true);
-          } else {
-            alert(result?.message || 'Đăng nhập Google thất bại!');
-          }
-        }
-      } catch (err) {
-        alert('Có lỗi xảy ra khi đăng nhập bằng Google. Vui lòng thử lại!');
-      } finally {
-        setGoogleLoading(false);
+      } else {
+        alert(result?.message || 'Đăng nhập Google thất bại!');
       }
-    },
+    } catch (err) {
+      alert('Có lỗi xảy ra khi đăng nhập bằng Google. Vui lòng thử lại!');
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  const startGoogleLogin = useGoogleLogin({
+    flow: 'implicit',
+    scope: 'openid email profile',
+    onSuccess: (tokenResponse) => handleGoogleLogin(tokenResponse.access_token),
     onError: () => {
       alert('Đăng nhập Google bị hủy hoặc gặp lỗi. Vui lòng thử lại!');
       setGoogleLoading(false);
     },
   });
-
   /**
    * Đăng nhập bằng Facebook
    */
@@ -386,37 +332,6 @@ export default function Login() {
             <p className="login-card-subtitle">Chào mừng bạn quay trở lại với Homestay Việt Nam</p>
           </div>
 
-          {/* Cảnh báo khi email chưa có trong CSDL */}
-          {unregisteredAlert && (
-            <div className="login-card-alert-warning">
-              <i className="bi bi-exclamation-triangle-fill" />
-              <div style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                Email <strong>{unregisteredAlert}</strong> chưa có trong hệ thống.
-                <button
-                  type="button"
-                  className="login-card-alert-link"
-                  onClick={() => {
-                    const targetEmail = encodeURIComponent(unregisteredAlert || '');
-                    const targetName = encodeURIComponent(unregisteredData.name || '');
-                    navigate(`/register?role=guest&email=${targetEmail}&name=${targetName}&from=${unregisteredData.from || 'google'}`);
-                  }}
-                  style={{ background: 'none', border: 'none', padding: 0 }}
-                >
-                  Đăng ký ngay
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => setUnregisteredAlert('')}
-                className="login-card-alert-close"
-                aria-label="Đóng cảnh báo"
-                title="Đóng"
-              >
-                <i className="bi bi-x" />
-              </button>
-            </div>
-          )}
-
           {/* Form Inputs */}
           <form id="login-form" className="login-form" onSubmit={handleLogin}>
             {/* Email / Phone */}
@@ -500,7 +415,7 @@ export default function Login() {
               className="login-social-btn"
               type="button"
               id="google-login-btn"
-              onClick={() => handleGoogleLogin()}
+              onClick={() => startGoogleLogin()}
               disabled={googleLoading || facebookLoading}
             >
               {googleLoading ? (
@@ -510,11 +425,11 @@ export default function Login() {
                 </>
               ) : (
                 <>
-                  <svg className="login-social-svg" width="16" height="16" viewBox="0 0 24 24">
-                    <path d="M12 5c1.6 0 3 .6 4.1 1.6l3.1-3.1C17.3 1.7 14.8 1 12 1 7.5 1 3.7 3.6 1.9 7.3l3.7 2.9C6.5 7.4 9 5 12 5z" fill="#EA4335" />
-                    <path d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5c-.3 1.5-1.1 2.8-2.4 3.7l3.7 2.9c2.2-2 3.7-5 3.7-8.8z" fill="#4285F4" />
-                    <path d="M5.6 14.8c-.2-.7-.4-1.5-.4-2.8s.2-2.1.4-2.8L1.9 6.3C.7 8.7 0 10.3 0 12s.7 3.3 1.9 5.7l3.7-2.9z" fill="#FBBC05" />
-                    <path d="M12 23c3.2 0 6-1.1 8-3l-3.7-2.9c-1.1.7-2.5 1.2-4.3 1.2-3 0-5.5-2.4-6.4-5.2L1.9 16C3.7 19.7 7.5 23 12 23z" fill="#34A853" />
+                  <svg className="login-social-svg" viewBox="0 0 48 48" aria-hidden="true">
+                    <path fill="#4285F4" d="M43.6 24.5c0-1.4-.1-2.8-.4-4.1H24v7.8h11a9.4 9.4 0 0 1-4.1 6.2v5.1h6.6c3.9-3.6 6.1-8.8 6.1-15Z" />
+                    <path fill="#34A853" d="M24 44c5.5 0 10.1-1.8 13.5-4.9l-6.6-5.1c-1.8 1.2-4.1 2-6.9 2-5.3 0-9.8-3.6-11.4-8.4H5.8v5.3A20 20 0 0 0 24 44Z" />
+                    <path fill="#FBBC05" d="M12.6 27.6a12 12 0 0 1 0-7.2v-5.3H5.8a20 20 0 0 0 0 17.8l6.8-5.3Z" />
+                    <path fill="#EA4335" d="M24 12c3 0 5.7 1 7.8 3.1l5.9-5.9A19.7 19.7 0 0 0 24 4 20 20 0 0 0 5.8 15.1l6.8 5.3C14.2 15.6 18.7 12 24 12Z" />
                   </svg>
                   <span>Google</span>
                 </>
@@ -750,51 +665,6 @@ export default function Login() {
         </div>
       )}
 
-      {/* Modal xác nhận chuyển sang đăng ký khi email chưa có tài khoản */}
-      {unregisteredModalOpen && (
-        <div
-          id="unregistered-modal-overlay"
-          className="login-modal-overlay"
-          onClick={(e) => {
-            if (e.target.id === 'unregistered-modal-overlay') setUnregisteredModalOpen(false);
-          }}
-        >
-          <div className="login-unregistered-dialog" onClick={(e) => e.stopPropagation()}>
-            <div className="login-unregistered-header">
-              <div className="login-unregistered-icon">
-                <i className="bi bi-info-circle-fill" />
-              </div>
-              <h3 className="login-unregistered-title">Tài khoản chưa tồn tại</h3>
-            </div>
-
-            <p className="login-unregistered-message">
-              Tài khoản <strong>{unregisteredData.email}</strong> chưa được đăng ký trong hệ thống. Bạn có muốn tạo tài khoản mới ngay bây giờ không?
-            </p>
-
-            <div className="login-unregistered-btn-row">
-              <button
-                type="button"
-                className="login-unregistered-cancel"
-                onClick={() => setUnregisteredModalOpen(false)}
-              >
-                Hủy
-              </button>
-              <button
-                type="button"
-                className="login-unregistered-confirm"
-                onClick={() => {
-                  const targetEmail = encodeURIComponent(unregisteredData.email || '');
-                  const targetName = encodeURIComponent(unregisteredData.name || '');
-                  setUnregisteredModalOpen(false);
-                  navigate(`/register?role=guest&email=${targetEmail}&name=${targetName}&from=${unregisteredData.from || 'google'}`);
-                }}
-              >
-                Đăng ký ngay
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

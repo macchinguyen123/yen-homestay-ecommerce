@@ -29,6 +29,10 @@ public class EmailService {
                 log.error("JavaMailSender is not configured; cannot send verification email to {}", toEmail);
                 return false;
             }
+            if (fromEmail == null || fromEmail.isBlank()) {
+                log.error("MAIL_USERNAME is empty; configure the Gmail sender address before sending verification emails.");
+                return false;
+            }
             SimpleMailMessage message = new SimpleMailMessage();
             if (fromEmail != null && !fromEmail.isBlank()) {
                 message.setFrom(fromEmail);

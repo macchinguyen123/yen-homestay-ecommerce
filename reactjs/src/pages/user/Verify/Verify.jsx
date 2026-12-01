@@ -9,7 +9,6 @@ export default function Verify() {
   const verifiedTokenRef = useRef(null);
 
   useEffect(() => {
-    const token = searchParams.get('token');
     if (!token) {
       setStatus('error');
       setMessage('Mã xác thực không hợp lệ hoặc đã hết hạn.');
@@ -23,13 +22,13 @@ export default function Verify() {
     authService.verifyEmail(token).then((res) => {
       if (res.success) {
         setStatus('success');
-        setMessage(res.message || 'Xác thực tài khoản thành công! Bạn có thể đăng nhập ngay.');
+        setMessage(res.message || 'Chúc mừng! Email đã được xác thực, bạn có thể đăng nhập ngay.');
       } else {
         setStatus('error');
         setMessage(res.message || 'Xác thực không thành công.');
       }
     });
-  }, [searchParams]);
+  }, [token]);
 
   return (
     <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#F8FAFC', padding: 20 }}>
@@ -46,7 +45,7 @@ export default function Verify() {
             <div style={{ width: 64, height: 64, borderRadius: '50%', background: '#DCFCE7', color: '#15803D', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 32, marginBottom: 16 }}>
               ✓
             </div>
-            <h3 style={{ fontSize: '1.25rem', fontWeight: 700, color: '#0F172A' }}>Xác thực thành công!</h3>
+            <h3 style={{ fontSize: '1.25rem', fontWeight: 700, color: '#0F172A' }}>Chúc mừng! Xác thực thành công</h3>
             <p style={{ color: '#64748B', fontSize: '0.88rem', marginBottom: 24 }}>{message}</p>
             <Link to="/login" style={{ display: 'inline-block', background: '#15803D', color: '#fff', padding: '10px 24px', borderRadius: 12, fontWeight: 700, textDecoration: 'none' }}>
               Đăng nhập ngay
