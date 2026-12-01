@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { authService } from '../../../services/authService';
 
@@ -6,6 +6,7 @@ export default function Verify() {
   const [searchParams] = useSearchParams();
   const [status, setStatus] = useState('loading'); // 'loading' | 'success' | 'error'
   const [message, setMessage] = useState('Đang xác thực tài khoản...');
+  const verifiedTokenRef = useRef(null);
 
   useEffect(() => {
     const token = searchParams.get('token');
@@ -14,6 +15,10 @@ export default function Verify() {
       setMessage('Mã xác thực không hợp lệ hoặc đã hết hạn.');
       return;
     }
+
+    // Tránh React StrictMode gọi API verify 2 lần (lần 1 xóa token, lần 2 báo lỗi)
+    if (verifiedTokenRef.current === token) return;
+    verifiedTokenRef.current = token;
 
     authService.verifyEmail(token).then((res) => {
       if (res.success) {

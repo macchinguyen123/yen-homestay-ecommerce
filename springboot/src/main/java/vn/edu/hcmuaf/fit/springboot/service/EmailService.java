@@ -30,6 +30,9 @@ public class EmailService {
                 return false;
             }
             SimpleMailMessage message = new SimpleMailMessage();
+            if (fromEmail != null && !fromEmail.isBlank()) {
+                message.setFrom(fromEmail);
+            }
             message.setTo(toEmail);
             message.setSubject("Xác thực tài khoản YÊN Homestay");
             message.setText("Chào bạn,\n\nVui lòng nhấn vào đường dẫn sau để kích hoạt tài khoản của bạn:\n"
